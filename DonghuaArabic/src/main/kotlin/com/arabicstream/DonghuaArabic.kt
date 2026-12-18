@@ -144,8 +144,8 @@ class DonghuaArabic : MainAPI() {
     private suspend fun animeRows(params: Map<String, String>): List<AnimeItem> {
         return try {
             parseAnimeItems(app.get("$SUPABASE_URL/rest/v1/anime", headers = apiHeaders(), params = params).text)
-        } catch (_: Exception) {
-            emptyList()
+        } catch (e: Exception) {
+            throw IllegalStateException("DonghuaArabic: failed to load anime from Supabase: ${e.message}", e)
         }
     }
 

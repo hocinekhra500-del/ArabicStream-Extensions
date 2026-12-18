@@ -397,7 +397,11 @@ class DonghuaArabic : MainAPI() {
     }
 
     private fun sourceLabel(hint: String, url: String): String {
-        if (hint != "Server") return hint
+        val cleanHint = hint.trim()
+        val isGenericServer = cleanHint.isBlank() ||
+            cleanHint.equals("Server", ignoreCase = true) ||
+            cleanHint.matches(Regex("(?i)server\\s*\\d*"))
+        if (!isGenericServer) return cleanHint
         val host = url.substringAfter("://").substringBefore('/').substringBefore(':').removePrefix("www.")
         return when {
             "bitchute.com" in host -> "BitChute"

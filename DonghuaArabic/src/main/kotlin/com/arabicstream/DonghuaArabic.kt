@@ -394,33 +394,10 @@ class DonghuaArabic : MainAPI() {
                     false
                 }
 
-                // If no extractor recognized the URL, inspect the page for media URLs.
-                val pageExtracted = if (extracted) false else extractMediaFromEmbed(
-                    url,
-                    source.label,
-                    episode.quality,
-                    callback
-                )
-
-                found = found || extracted || pageExtracted
-
-                // Never hide a valid episode source just because its host could not
-                // be resolved to a direct media URL. Expose the original server as
-                // a selectable fallback; playback still depends on host support.
-                if (!extracted && !pageExtracted) {
-                    callback(
-                        newExtractorLink(name, source.label, url, ExtractorLinkType.VIDEO) {
-                            referer = when {
-                                "bitchute.com" in url -> "https://www.bitchute.com/"
-                                "ok.ru" in url || "okcdn.ru" in url -> "https://ok.ru/"
-                                "odysee.com" in url -> "https://odysee.com/"
-                                else -> mainUrl
-                            }
-                            this.quality = getQualityFromName(episode.quality)
-                        }
-                    )
-                    found = true
-                }
+                // An embed webpage is not a video file. Never register its HTML URL
+                // as VIDEO: doing so makes the player parse HTML as a media container
+                // and can trigger CONTAINER_UNSUPPORTED (3003).
+                found = found || extracted
             }
         }
         if (!found) {
@@ -575,8 +552,6 @@ class DonghuaArabic : MainAPI() {
                         val entry = fields.next()
                         if (entry.key !in urlKeys && entry.value.isContainerNode) {
                             visit(entry.value, label)
-                        } else if (entry.key !in urlKeys && entry.value.isTextual) {
-                            addCandidate(entry.value.asText().trim(), label)
                         }
                     }
                 }

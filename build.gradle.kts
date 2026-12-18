@@ -40,7 +40,7 @@ subprojects {
     }
 
     android {
-        namespace = "com.arabicstream"
+        namespace = "com.arabicstream.${project.name.lowercase().replace(Regex("[^a-z0-9_]"), "_")}"
         defaultConfig {
             minSdk = 21
             compileSdkVersion(35)

@@ -319,12 +319,12 @@ class DonghuaArabic : MainAPI() {
         }
 
         val normalized = page
-            .replace("\\\\/", "/")
-            .replace("\\\\u0026", "&")
+            .replace("\\/", "/")
+            .replace("\\u0026", "&")
             .replace("&amp;", "&")
 
         val mediaRegex = Regex(
-            """https?://[^\\s"'<>\\\\]+?\\.(?:m3u8|mpd|mp4|m4v)(?:\\?[^\\s"'<>\\\\]*)?""",
+            """https?://[^\s"'<>\\]+?\.(?:m3u8|mpd|mp4|m4v)(?:\?[^\s"'<>\\]*)?""",
             RegexOption.IGNORE_CASE
         )
         val links = mediaRegex.findAll(normalized)

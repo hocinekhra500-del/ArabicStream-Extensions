@@ -54,6 +54,24 @@ private data class EpisodeItem(
 
 private data class VideoSource(val label: String, val url: String)
 
+private fun parseAnimeItems(json: String): List<AnimeItem> {
+    val mapper = ObjectMapper()
+    val root = runCatching { mapper.readTree(json) }.getOrNull() ?: return emptyList()
+    if (!root.isArray) return emptyList()
+    return root.mapNotNull { node ->
+        runCatching { mapper.treeToValue(node, AnimeItem::class.java) }.getOrNull()
+    }
+}
+
+private fun parseEpisodeItems(json: String): List<EpisodeItem> {
+    val mapper = ObjectMapper()
+    val root = runCatching { mapper.readTree(json) }.getOrNull() ?: return emptyList()
+    if (!root.isArray) return emptyList()
+    return root.mapNotNull { node ->
+        runCatching { mapper.treeToValue(node, EpisodeItem::class.java) }.getOrNull()
+    }
+}
+
 class DonghuaArabic : MainAPI() {
     override var mainUrl = "https://www.donghuarabic.com/"
     override var name = "DonghuaArabic"
@@ -125,8 +143,7 @@ class DonghuaArabic : MainAPI() {
 
     private suspend fun animeRows(params: Map<String, String>): List<AnimeItem> {
         return try {
-            app.get("$SUPABASE_URL/rest/v1/anime", headers = apiHeaders(), params = params)
-                .parsedSafe<List<AnimeItem>>() ?: emptyList()
+            parseAnimeItems(app.get("$SUPABASE_URL/rest/v1/anime", headers = apiHeaders(), params = params).text)
         } catch (_: Exception) {
             emptyList()
         }
@@ -216,7 +233,7 @@ class DonghuaArabic : MainAPI() {
                     "is_published" to "eq.true",
                     "order" to "episode_number.asc.nullsfirst",
                 )
-            ).parsedSafe<List<EpisodeItem>>() ?: emptyList()
+            ).let { parseEpisodeItems(it.text) }
         } catch (_: Exception) {
             emptyList()
         }
@@ -262,7 +279,7 @@ class DonghuaArabic : MainAPI() {
                     "id" to "eq.$episodeId",
                     "limit" to "1",
                 )
-            ).parsedSafe<List<EpisodeItem>>()?.firstOrNull()
+            ).let { parseEpisodeItems(it.text).firstOrNull() }
         } catch (_: Exception) {
             null
         } ?: return false

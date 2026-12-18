@@ -321,8 +321,12 @@ class DonghuaArabic : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val episodeId = data.trim()
-        if (episodeId.isBlank()) return false
+        val rawData = data.trim()
+        // CloudStream normally passes the episode UUID directly. Accept wrapped
+        // values too, so a serialized URL/object cannot silently become a miss.
+        val episodeId = Regex("""[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}""")
+            .find(rawData)?.value
+            ?: throw IllegalStateException("DonghuaArabic v12: CloudStream passed an invalid episode data value. Received: ${rawData.take(240)}")
 
         val episodeResponse = try {
             app.get(
@@ -419,7 +423,13 @@ class DonghuaArabic : MainAPI() {
                 }
             }
         }
-        return found
+        if (!found) {
+            val preview = sources.joinToString(" | ") { source ->
+                "${source.label}: ${source.url.take(180)}"
+            }
+            throw IllegalStateException("DonghuaArabic v12: episode ${episodeId} returned ${sources.size} source(s), but none produced a selectable link. Sources: ${preview}")
+        }
+        return true
     }
 
     private fun sourceLabel(hint: String, url: String): String {

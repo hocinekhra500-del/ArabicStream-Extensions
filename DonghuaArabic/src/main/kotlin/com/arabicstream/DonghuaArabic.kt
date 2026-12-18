@@ -78,7 +78,7 @@ class DonghuaArabic : MainAPI() {
 
     private suspend fun animeRows(params: Map<String, String>): List<AnimeItem> {
         return try {
-            app.get("$SUPABASE_URL/rest/v1/anime", headers = apiHeaders, params = params)
+            app.get("$SUPABASE_URL/rest/v1/anime", headers = apiHeaders(), params = params)
                 .parsedSafe<List<AnimeItem>>() ?: emptyList()
         } catch (_: Exception) {
             emptyList()

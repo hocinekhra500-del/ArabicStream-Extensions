@@ -322,7 +322,7 @@ class DonghuaArabic : MainAPI() {
         val episodeId = data.trim()
         if (episodeId.isBlank()) return false
 
-        val episode = try {
+        val episodeResponse = try {
             app.get(
                 "$SUPABASE_URL/rest/v1/episodes",
                 headers = apiHeaders(),
@@ -331,13 +331,27 @@ class DonghuaArabic : MainAPI() {
                     "id" to "eq.$episodeId",
                     "limit" to "1",
                 )
-            ).let { parseEpisodeItems(it.text).firstOrNull() }
-        } catch (_: Exception) {
-            null
-        } ?: return false
+            )
+        } catch (e: Exception) {
+            throw IllegalStateException("DonghuaArabic: episode request failed for id=$episodeId: ${e.message}", e)
+        }
 
-        val sources = readVideoSources(episode.videoSources)
-        if (sources.isEmpty()) return false
+        val episodeRows = try {
+            parseEpisodeItems(episodeResponse.text)
+        } catch (e: Exception) {
+            throw IllegalStateException("DonghuaArabic: could not read episode response for id=$episodeId: ${e.message}; response=${episodeResponse.text.take(1200)}", e)
+        }
+        val episode = episodeRows.firstOrNull()
+            ?: throw IllegalStateException("DonghuaArabic: no episode row found for id=$episodeId; response=${episodeResponse.text.take(1200)}")
+
+        val sources = try {
+            readVideoSources(episode.videoSources)
+        } catch (e: Exception) {
+            throw IllegalStateException("DonghuaArabic: invalid video_sources for episode id=$episodeId: ${e.message}; value=${episode.videoSources?.toString()?.take(1200)}", e)
+        }
+        if (sources.isEmpty()) {
+            throw IllegalStateException("DonghuaArabic: episode id=$episodeId was found, but video_sources is empty or has an unsupported format; value=${episode.videoSources?.toString()?.take(1800) ?: "null"}")
+        }
 
         var found = false
         for (source in sources) {

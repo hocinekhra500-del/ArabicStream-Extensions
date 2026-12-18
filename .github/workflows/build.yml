@@ -27,7 +27,7 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Gradle
+      - name: Set up Gradle 8.12
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.12"
@@ -38,10 +38,19 @@ jobs:
       - name: Build plugins
         run: gradle make makePluginsJson
 
+      - name: Collect repository files
+        shell: bash
+        run: |
+          mkdir -p repo-output
+          find . -type f -path "*/build/*.cs3" -exec cp {} repo-output/ \;
+          test -f build/plugins.json
+          cp build/plugins.json repo-output/plugins.json
+          ls -lh repo-output
+
       - name: Publish repository files
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_branch: builds
-          publish_dir: build
+          publish_dir: repo-output
           force_orphan: true

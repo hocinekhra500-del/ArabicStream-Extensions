@@ -461,6 +461,45 @@ class DonghuaArabic : MainAPI() {
         return links.isNotEmpty()
     }
 
+    private fun extractUrlsFromSource(value: String): List<String> {
+        val normalized = value
+            .replace("\\\\/", "/")
+            .replace("\\\\u0026", "&")
+            .replace("&amp;", "&")
+            .replace("&#x2F;", "/")
+            .replace("&quot;", "\"")
+            .trim()
+
+        val urls = linkedSetOf<String>()
+        val directUrl = normalized.trim().trim('"', '\'')
+        if (directUrl.startsWith("https://", true) || directUrl.startsWith("http://", true)) {
+            urls += directUrl.trimEnd(',', ';', ')', ']', '}')
+        }
+
+        // The API sometimes stores a complete iframe element in the "url" field.
+        val attributeRegex = Regex(
+            """(?is)\\b(?:src|data-src|data-url|data-embed|href)\\s*=\\s*["']([^"']+)["']"""
+        )
+        attributeRegex.findAll(normalized).forEach { match ->
+            val candidate = match.groupValues[1].trim()
+                .replace("&amp;", "&")
+                .replace("\\\\u0026", "&")
+            if (candidate.startsWith("https://", true) || candidate.startsWith("http://", true)) {
+                urls += candidate
+            }
+        }
+
+        // Also accept unquoted embed attributes used by some players.
+        val unquotedRegex = Regex(
+            """(?is)\\b(?:src|data-src|data-url|data-embed)\\s*=\\s*(https?://[^\\s>]+)"""
+        )
+        unquotedRegex.findAll(normalized).forEach { match ->
+            urls += match.groupValues[1].trimEnd('"', '\'', '>', '/', ';')
+        }
+
+        return urls.toList()
+    }
+
     private fun readVideoSources(node: JsonNode?): List<VideoSource> {
         if (node == null || node.isNull) return emptyList()
         val root = if (node.isTextual) {
@@ -468,6 +507,12 @@ class DonghuaArabic : MainAPI() {
         } else node
 
         val found = linkedMapOf<String, VideoSource>()
+
+        fun addCandidate(raw: String, label: String) {
+            extractUrlsFromSource(raw).forEach { candidate ->
+                found[candidate] = VideoSource(sourceLabel(label, candidate), candidate)
+            }
+        }
 
         fun visit(current: JsonNode, hint: String = "Server") {
             when {
@@ -477,14 +522,11 @@ class DonghuaArabic : MainAPI() {
                         .mapNotNull { key -> current.get(key)?.takeIf { it.isTextual }?.asText() }
                         .firstOrNull { it.isNotBlank() } ?: hint
 
-                    val urlKeys = listOf("url", "embed_url", "video_url", "link", "src", "iframe")
+                    val urlKeys = listOf("url", "embed_url", "video_url", "link", "src", "iframe", "data-src", "data-url", "data-embed")
                     urlKeys.forEach { key ->
                         val value = current.get(key)
                         if (value != null && value.isTextual) {
-                            val candidate = value.asText().trim()
-                            if (candidate.startsWith("https://") || candidate.startsWith("http://")) {
-                                found[candidate] = VideoSource(sourceLabel(label, candidate), candidate)
-                            }
+                            addCandidate(value.asText().trim(), label)
                         }
                     }
 
@@ -494,19 +536,11 @@ class DonghuaArabic : MainAPI() {
                         if (entry.key !in urlKeys && entry.value.isContainerNode) {
                             visit(entry.value, label)
                         } else if (entry.key !in urlKeys && entry.value.isTextual) {
-                            val candidate = entry.value.asText().trim()
-                            if (candidate.startsWith("https://") || candidate.startsWith("http://")) {
-                                found[candidate] = VideoSource(label, candidate)
-                            }
+                            addCandidate(entry.value.asText().trim(), label)
                         }
                     }
                 }
-                current.isTextual -> {
-                    val candidate = current.asText().trim()
-                    if (candidate.startsWith("https://") || candidate.startsWith("http://")) {
-                        found[candidate] = VideoSource(sourceLabel(hint, candidate), candidate)
-                    }
-                }
+                current.isTextual -> addCandidate(current.asText().trim(), hint)
             }
         }
 

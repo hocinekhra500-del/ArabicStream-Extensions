@@ -280,7 +280,13 @@ class DonghuaArabic : MainAPI() {
                 found = true
             } else {
                 val extracted = loadExtractor(url, mainUrl, subtitleCallback, callback)
-                found = found || extracted
+                val pageExtracted = if (extracted) false else extractMediaFromEmbed(
+                    url,
+                    source.label,
+                    episode.quality,
+                    callback
+                )
+                found = found || extracted || pageExtracted
             }
         }
         return found
@@ -298,6 +304,57 @@ class DonghuaArabic : MainAPI() {
             host.isNotBlank() -> host
             else -> "Server"
         }
+    }
+
+    private suspend fun extractMediaFromEmbed(
+        embedUrl: String,
+        label: String,
+        episodeQuality: String?,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        val page = try {
+            app.get(embedUrl, headers = mapOf("Referer" to mainUrl)).text
+        } catch (_: Exception) {
+            return false
+        }
+
+        val normalized = page
+            .replace("\\\\/", "/")
+            .replace("\\\\u0026", "&")
+            .replace("&amp;", "&")
+
+        val mediaRegex = Regex(
+            """https?://[^\\s"'<>\\\\]+?\\.(?:m3u8|mpd|mp4|m4v)(?:\\?[^\\s"'<>\\\\]*)?""",
+            RegexOption.IGNORE_CASE
+        )
+        val links = mediaRegex.findAll(normalized)
+            .map { it.value.trimEnd(',', ';', ')', ']') }
+            .distinct()
+            .toList()
+
+        links.forEach { mediaUrl ->
+            val path = mediaUrl.substringBefore('?').lowercase()
+            val type = when {
+                path.endsWith(".m3u8") -> ExtractorLinkType.M3U8
+                path.endsWith(".mpd") -> ExtractorLinkType.DASH
+                else -> ExtractorLinkType.VIDEO
+            }
+            val qualityInUrl = Regex(
+                """(144|240|360|480|720|1080|1440|2160)p""",
+                RegexOption.IGNORE_CASE
+            ).find(mediaUrl)?.value
+            callback(
+                newExtractorLink(name, sourceLabel(label, mediaUrl), mediaUrl, type) {
+                    referer = embedUrl
+                    this.quality = getQualityFromName(qualityInUrl ?: episodeQuality)
+                    if ("okcdn.ru" in mediaUrl || "ok.ru" in embedUrl) {
+                        headers = mapOf("Origin" to "https://ok.ru")
+                    }
+                }
+            )
+        }
+
+        return links.isNotEmpty()
     }
 
     private fun readVideoSources(node: JsonNode?): List<VideoSource> {

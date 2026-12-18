@@ -1,0 +1,8 @@
+{
+  "name": "ArabicStream Extensions",
+  "description": "CloudStream extensions for Arabic streaming sources",
+  "manifestVersion": 1,
+  "pluginLists": [
+    "https://raw.githubusercontent.com/hocinekhra500-del/ArabicStream-Extensions/builds/plugins.json"
+  ]
+}

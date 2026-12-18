@@ -54,3 +54,6 @@ gradle make makePluginsJson
 `https://raw.githubusercontent.com/hocinekhra500-del/ArabicStream-Extensions/main/repo.json`
 
 بعد نجاح البناء، أضف هذا الرابط في CloudStream على الهاتف أو في CSWeb TV من إعدادات Extensions.
+
+## الإصدار 4
+- إظهار تفاصيل خطأ الاتصال بقاعدة بيانات Supabase بدلاً من عرض أقسام فارغة بصمت.

@@ -1,4 +1,4 @@
-version = 2
+version = 3
 cloudstream {
     description = "مصدر أنمي عربي من موقع DonghuaArabic"
     authors = listOf("ArabicStream")

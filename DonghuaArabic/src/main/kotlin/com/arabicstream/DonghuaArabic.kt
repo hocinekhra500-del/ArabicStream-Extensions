@@ -50,6 +50,7 @@ private data class EpisodeItem(
     val quality: String? = null,
     @JsonProperty("content_type") val contentType: String? = null,
     @JsonProperty("video_sources") val videoSources: JsonNode? = null,
+    @JsonProperty("download_sources") val downloadSources: JsonNode? = null,
 )
 
 private data class VideoSource(val label: String, val url: String)
@@ -110,6 +111,7 @@ private fun parseEpisodeItems(json: String): List<EpisodeItem> {
                 quality = text(node, "quality"),
                 contentType = text(node, "content_type"),
                 videoSources = node.get("video_sources"),
+                downloadSources = node.get("download_sources"),
             )
         } catch (e: Exception) {
             throw IllegalStateException("Could not parse episode row #${index + 1}: ${e.message}; row=${node.toString().take(300)}", e)
@@ -327,7 +329,7 @@ class DonghuaArabic : MainAPI() {
                 "$SUPABASE_URL/rest/v1/episodes",
                 headers = apiHeaders(),
                 params = mapOf(
-                    "select" to "id,title,quality,video_sources",
+                    "select" to "id,title,quality,video_sources,download_sources",
                     "id" to "eq.$episodeId",
                     "limit" to "1",
                 )
@@ -345,12 +347,13 @@ class DonghuaArabic : MainAPI() {
             ?: throw IllegalStateException("DonghuaArabic: no episode row found for id=$episodeId; response=${episodeResponse.text.take(1200)}")
 
         val sources = try {
-            readVideoSources(episode.videoSources)
+            (readVideoSources(episode.videoSources) + readVideoSources(episode.downloadSources))
+                .distinctBy { it.url }
         } catch (e: Exception) {
-            throw IllegalStateException("DonghuaArabic: invalid video_sources for episode id=$episodeId: ${e.message}; value=${episode.videoSources?.toString()?.take(1200)}", e)
+            throw IllegalStateException("DonghuaArabic: invalid video/download sources for episode id=$episodeId: ${e.message}; video=${episode.videoSources?.toString()?.take(800)}; download=${episode.downloadSources?.toString()?.take(800)}", e)
         }
         if (sources.isEmpty()) {
-            throw IllegalStateException("DonghuaArabic: episode id=$episodeId was found, but video_sources is empty or has an unsupported format; value=${episode.videoSources?.toString()?.take(1800) ?: "null"}")
+            throw IllegalStateException("DonghuaArabic: episode id=$episodeId was found, but both video_sources and download_sources are empty or unsupported; video=${episode.videoSources?.toString()?.take(900) ?: "null"}; download=${episode.downloadSources?.toString()?.take(900) ?: "null"}")
         }
 
         var found = false

@@ -1,16 +1,58 @@
 package com.arabicstream
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties
+import com.fasterxml.jackson.annotation.JsonProperty
+import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.ObjectMapper
+import com.lagradost.cloudstream3.HomePageResponse
 import com.lagradost.cloudstream3.MainAPI
+import com.lagradost.cloudstream3.MainPageRequest
 import com.lagradost.cloudstream3.SearchResponse
+import com.lagradost.cloudstream3.SearchResponseList
+import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.TvType
+import com.lagradost.cloudstream3.newAnimeLoadResponse
+import com.lagradost.cloudstream3.newAnimeSearchResponse
+import com.lagradost.cloudstream3.newEpisode
+import com.lagradost.cloudstream3.newHomePageResponse
+import com.lagradost.cloudstream3.newSearchResponseList
+import com.lagradost.cloudstream3.app
+import com.lagradost.cloudstream3.utils.ExtractorLink
+import com.lagradost.cloudstream3.utils.ExtractorLinkType
+import com.lagradost.cloudstream3.utils.getQualityFromName
+import com.lagradost.cloudstream3.utils.loadExtractor
+import com.lagradost.cloudstream3.utils.newExtractorLink
 
-/**
- * Initial provider scaffold for DonghuaArabic.
- *
- * The site is a JavaScript/Supabase application. Search, catalogue and episode
- * extraction will be implemented after the site's public response formats are
- * mapped and verified. No temporary media URLs or session tokens belong here.
- */
+private const val SUPABASE_URL = "https://bufmsnhskftbrjvagftv.supabase.co"
+private const val PAGE_SIZE = 12
+
+@JsonIgnoreProperties(ignoreUnknown = true)
+private data class AnimeItem(
+    val id: String? = null,
+    val title: String? = null,
+    @JsonProperty("title_en") val titleEn: String? = null,
+    val description: String? = null,
+    @JsonProperty("cover_image") val coverImage: String? = null,
+    val genres: List<String>? = null,
+    @JsonProperty("episodes_count") val episodesCount: Int? = null,
+    val rating: Double? = null,
+    val year: Int? = null,
+    val slug: String? = null,
+)
+
+@JsonIgnoreProperties(ignoreUnknown = true)
+private data class EpisodeItem(
+    val id: String? = null,
+    @JsonProperty("episode_number") val episodeNumber: Double? = null,
+    @JsonProperty("episode_end") val episodeEnd: Double? = null,
+    val title: String? = null,
+    val quality: String? = null,
+    @JsonProperty("content_type") val contentType: String? = null,
+    @JsonProperty("video_sources") val videoSources: JsonNode? = null,
+)
+
+private data class VideoSource(val label: String, val url: String)
+
 class DonghuaArabic : MainAPI() {
     override var mainUrl = "https://www.donghuarabic.com/"
     override var name = "DonghuaArabic"
@@ -18,8 +60,252 @@ class DonghuaArabic : MainAPI() {
     override var lang = "ar"
     override val hasMainPage = true
 
-    override suspend fun search(query: String): List<SearchResponse> {
-        // TODO: implement against the verified public catalogue/search endpoint.
-        return emptyList()
+    override val mainPage = listOf(
+        com.lagradost.cloudstream3.mainPage("featured", "أنميات مختارة"),
+        com.lagradost.cloudstream3.mainPage("popular", "الأكثر شعبية"),
+        com.lagradost.cloudstream3.mainPage("latest", "أحدث الإضافات"),
+    )
+
+    private val apiHeaders = mapOf(
+        "apikey" to "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJ1Zm1zbmhza2Z0YnJqdmFnZnR2Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzc4NDIwMzcsImV4cCI6MjA5MzQxODAzN30.ZaBufGc1I8YEsXGtBd6-BGwt-2CHKv0l5q95laI4P44",
+        "accept" to "application/json",
+        "accept-profile" to "public",
+        "content-profile" to "public",
+        "origin" to mainUrl.trimEnd('/'),
+        "referer" to mainUrl,
+    )
+
+    private suspend fun animeRows(params: Map<String, String>): List<AnimeItem> {
+        return try {
+            app.get("$SUPABASE_URL/rest/v1/anime", headers = apiHeaders, params = params)
+                .parsedSafe<List<AnimeItem>>() ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun AnimeItem.toSearchResponse(): SearchResponse? {
+        val itemId = id ?: return null
+        val itemSlug = slug ?: return null
+        val itemTitle = title?.takeIf { it.isNotBlank() } ?: titleEn ?: return null
+
+        return newAnimeSearchResponse(itemTitle, "$mainUrl/anime/$itemSlug/") {
+            posterUrl = coverImage
+            year = this@toSearchResponse.year
+            otherName = titleEn
+        }
+    }
+
+    override suspend fun getMainPage(
+        page: Int,
+        request: MainPageRequest
+    ): HomePageResponse {
+        val offset = ((page - 1).coerceAtLeast(0) * PAGE_SIZE).toString()
+        val params = mutableMapOf(
+            "select" to "id,title,title_en,cover_image,episodes_count,year,slug",
+            "is_published" to "eq.true",
+            "order" to "created_at.desc",
+            "limit" to PAGE_SIZE.toString(),
+            "offset" to offset,
+        )
+
+        when (request.data) {
+            "featured" -> params["is_featured"] = "eq.true"
+            "popular" -> {
+                params["is_popular"] = "eq.true"
+                params["order"] = "rating.desc"
+            }
+        }
+
+        val results = animeRows(params).mapNotNull { it.toSearchResponse() }
+        return newHomePageResponse(request.name, results, hasNext = results.size == PAGE_SIZE)
+    }
+
+    override suspend fun search(query: String): List<SearchResponse>? {
+        return search(query, 1)?.items
+    }
+
+    override suspend fun search(query: String, page: Int): SearchResponseList? {
+        val safeQuery = query.trim().replace(Regex("[^\\p{L}\\p{N} ._-]"), "")
+        if (safeQuery.isBlank()) return newSearchResponseList(emptyList(), false)
+
+        val offset = ((page - 1).coerceAtLeast(0) * PAGE_SIZE).toString()
+        val params = mapOf(
+            "select" to "id,title,title_en,cover_image,episodes_count,year,slug",
+            "is_published" to "eq.true",
+            "or" to "(title.ilike.*$safeQuery*,title_en.ilike.*$safeQuery*)",
+            "order" to "created_at.desc",
+            "limit" to PAGE_SIZE.toString(),
+            "offset" to offset,
+        )
+
+        val results = animeRows(params).mapNotNull { it.toSearchResponse() }
+        return newSearchResponseList(results, hasNext = results.size == PAGE_SIZE)
+    }
+
+    override suspend fun load(url: String): com.lagradost.cloudstream3.LoadResponse? {
+        val slug = url.substringAfter("/anime/", "").trim('/').substringBefore('/')
+        if (slug.isBlank()) return null
+
+        val anime = animeRows(
+            mapOf(
+                "select" to "id,title,title_en,description,cover_image,genres,episodes_count,rating,year,slug",
+                "slug" to "eq.$slug",
+                "is_published" to "eq.true",
+                "limit" to "1",
+            )
+        ).firstOrNull() ?: return null
+
+        val animeId = anime.id ?: return null
+        val episodeRows = try {
+            app.get(
+                "$SUPABASE_URL/rest/v1/episodes",
+                headers = apiHeaders,
+                params = mapOf(
+                    "select" to "id,anime_id,episode_number,episode_end,quality,title,content_type,is_published,scheduled_publish_at",
+                    "anime_id" to "eq.$animeId",
+                    "content_type" to "neq.trailer",
+                    "is_published" to "eq.true",
+                    "order" to "episode_number.asc.nullsfirst",
+                )
+            ).parsedSafe<List<EpisodeItem>>() ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+
+        val episodes = episodeRows.mapNotNull { episode ->
+            val episodeId = episode.id ?: return@mapNotNull null
+            val number = episode.episodeNumber?.toInt()
+            newEpisode(episodeId) {
+                name = episode.title?.takeIf { it.isNotBlank() }
+                    ?: "الحلقة ${number ?: ""}".trim()
+                episode = number
+            }
+        }
+
+        return newAnimeLoadResponse(
+            anime.title?.takeIf { it.isNotBlank() } ?: anime.titleEn ?: slug,
+            url,
+            TvType.Anime
+        ) {
+            posterUrl = anime.coverImage
+            plot = anime.description
+            tags = anime.genres
+            year = anime.year
+            this.episodes = episodes
+        }
+    }
+
+    override suspend fun loadLinks(
+        data: String,
+        isCasting: Boolean,
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        val episodeId = data.trim()
+        if (episodeId.isBlank()) return false
+
+        val episode = try {
+            app.get(
+                "$SUPABASE_URL/rest/v1/episodes",
+                headers = apiHeaders,
+                params = mapOf(
+                    "select" to "id,title,quality,video_sources",
+                    "id" to "eq.$episodeId",
+                    "limit" to "1",
+                )
+            ).parsedSafe<List<EpisodeItem>>()?.firstOrNull()
+        } catch (_: Exception) {
+            null
+        } ?: return false
+
+        val sources = readVideoSources(episode.videoSources)
+        if (sources.isEmpty()) return false
+
+        var found = false
+        for (source in sources) {
+            val url = source.url.trim()
+            if (!url.startsWith("https://") && !url.startsWith("http://")) continue
+
+            val lower = url.substringBefore('?').lowercase()
+            val directType = when {
+                lower.endsWith(".m3u8") -> ExtractorLinkType.M3U8
+                lower.endsWith(".mpd") -> ExtractorLinkType.DASH
+                lower.endsWith(".mp4") || lower.endsWith(".m4v") -> ExtractorLinkType.VIDEO
+                else -> null
+            }
+
+            if (directType != null) {
+                val quality = getQualityFromName(episode.quality)
+                callback(
+                    newExtractorLink(name, source.label, url, directType) {
+                        referer = when {
+                            "bitchute.com" in url -> "https://www.bitchute.com/"
+                            "okcdn.ru" in url || "ok.ru" in url -> "https://ok.ru/"
+                            else -> mainUrl
+                        }
+                        this.quality = quality
+                    }
+                )
+                found = true
+            } else {
+                val extracted = loadExtractor(url, mainUrl, subtitleCallback, callback)
+                found = found || extracted
+            }
+        }
+        return found
+    }
+
+    private fun readVideoSources(node: JsonNode?): List<VideoSource> {
+        if (node == null || node.isNull) return emptyList()
+        val root = if (node.isTextual) {
+            runCatching { ObjectMapper().readTree(node.asText()) }.getOrNull() ?: return emptyList()
+        } else node
+
+        val found = linkedMapOf<String, VideoSource>()
+
+        fun visit(current: JsonNode, hint: String = "Server") {
+            when {
+                current.isArray -> current.forEach { visit(it, hint) }
+                current.isObject -> {
+                    val label = sequenceOf("name", "server", "provider", "title", "label", "source")
+                        .mapNotNull { key -> current.get(key)?.takeIf { it.isTextual }?.asText() }
+                        .firstOrNull { it.isNotBlank() } ?: hint
+
+                    val urlKeys = listOf("url", "embed_url", "video_url", "link", "src", "iframe")
+                    urlKeys.forEach { key ->
+                        val value = current.get(key)
+                        if (value != null && value.isTextual) {
+                            val candidate = value.asText().trim()
+                            if (candidate.startsWith("https://") || candidate.startsWith("http://")) {
+                                found[candidate] = VideoSource(label, candidate)
+                            }
+                        }
+                    }
+
+                    val fields = current.fields()
+                    while (fields.hasNext()) {
+                        val entry = fields.next()
+                        if (entry.key !in urlKeys && entry.value.isContainerNode) {
+                            visit(entry.value, label)
+                        } else if (entry.key !in urlKeys && entry.value.isTextual) {
+                            val candidate = entry.value.asText().trim()
+                            if (candidate.startsWith("https://") || candidate.startsWith("http://")) {
+                                found[candidate] = VideoSource(label, candidate)
+                            }
+                        }
+                    }
+                }
+                current.isTextual -> {
+                    val candidate = current.asText().trim()
+                    if (candidate.startsWith("https://") || candidate.startsWith("http://")) {
+                        found[candidate] = VideoSource(hint, candidate)
+                    }
+                }
+            }
+        }
+
+        visit(root)
+        return found.values.toList()
     }
 }

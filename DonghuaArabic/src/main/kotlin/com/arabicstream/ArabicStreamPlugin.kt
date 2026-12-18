@@ -1,12 +1,11 @@
 package com.arabicstream
 
-import android.content.Context
+import com.lagradost.cloudstream3.plugins.BasePlugin
 import com.lagradost.cloudstream3.plugins.CloudstreamPlugin
-import com.lagradost.cloudstream3.plugins.Plugin
 
 @CloudstreamPlugin
-class ArabicStreamPlugin : Plugin() {
-    override fun load(context: Context) {
+class ArabicStreamPlugin : BasePlugin() {
+    override fun load() {
         registerMainAPI(DonghuaArabic())
     }
 }

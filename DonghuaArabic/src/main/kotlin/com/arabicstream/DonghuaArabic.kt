@@ -56,19 +56,39 @@ private data class VideoSource(val label: String, val url: String)
 
 private fun parseAnimeItems(json: String): List<AnimeItem> {
     val mapper = ObjectMapper()
-    val root = runCatching { mapper.readTree(json) }.getOrNull() ?: return emptyList()
-    if (!root.isArray) return emptyList()
-    return root.mapNotNull { node ->
-        runCatching { mapper.treeToValue(node, AnimeItem::class.java) }.getOrNull()
+    val root = try {
+        mapper.readTree(json)
+    } catch (e: Exception) {
+        throw IllegalStateException("Supabase returned invalid JSON: ${e.message}; body=${json.take(300)}", e)
+    } ?: throw IllegalStateException("Supabase returned an empty response")
+    if (!root.isArray) {
+        throw IllegalStateException("Expected an array from Supabase, got ${root.nodeType}; body=${json.take(500)}")
+    }
+    return root.mapIndexed { index, node ->
+        try {
+            mapper.treeToValue(node, AnimeItem::class.java)
+        } catch (e: Exception) {
+            throw IllegalStateException("Could not parse anime row #${index + 1}: ${e.message}; row=${node.toString().take(300)}", e)
+        }
     }
 }
 
 private fun parseEpisodeItems(json: String): List<EpisodeItem> {
     val mapper = ObjectMapper()
-    val root = runCatching { mapper.readTree(json) }.getOrNull() ?: return emptyList()
-    if (!root.isArray) return emptyList()
-    return root.mapNotNull { node ->
-        runCatching { mapper.treeToValue(node, EpisodeItem::class.java) }.getOrNull()
+    val root = try {
+        mapper.readTree(json)
+    } catch (e: Exception) {
+        throw IllegalStateException("Invalid episodes JSON: ${e.message}; body=${json.take(300)}", e)
+    } ?: throw IllegalStateException("Supabase returned an empty episodes response")
+    if (!root.isArray) {
+        throw IllegalStateException("Expected episodes array, got ${root.nodeType}; body=${json.take(500)}")
+    }
+    return root.mapIndexed { index, node ->
+        try {
+            mapper.treeToValue(node, EpisodeItem::class.java)
+        } catch (e: Exception) {
+            throw IllegalStateException("Could not parse episode row #${index + 1}: ${e.message}; row=${node.toString().take(300)}", e)
+        }
     }
 }
 
@@ -143,7 +163,12 @@ class DonghuaArabic : MainAPI() {
 
     private suspend fun animeRows(params: Map<String, String>): List<AnimeItem> {
         return try {
-            parseAnimeItems(app.get("$SUPABASE_URL/rest/v1/anime", headers = apiHeaders(), params = params).text)
+            val response = app.get("$SUPABASE_URL/rest/v1/anime", headers = apiHeaders(), params = params)
+            val rows = parseAnimeItems(response.text)
+            if (rows.isEmpty()) {
+                throw IllegalStateException("Supabase query returned 0 anime rows. Check is_published/filter values and table permissions. Query filters: ${params.filterKeys { it != "select" && it != "limit" && it != "offset" }}")
+            }
+            rows
         } catch (e: Exception) {
             throw IllegalStateException("DonghuaArabic: failed to load anime from Supabase: ${e.message}", e)
         }
@@ -151,8 +176,10 @@ class DonghuaArabic : MainAPI() {
 
     private fun AnimeItem.toSearchResponse(): SearchResponse? {
         if (id.isNullOrBlank()) return null
-        val itemSlug = slug ?: return null
-        val itemTitle = title?.takeIf { it.isNotBlank() } ?: titleEn ?: return null
+        val itemSlug = slug?.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("Anime row ${id} has no slug; title=${title ?: titleEn ?: "(untitled)"}")
+        val itemTitle = title?.takeIf { it.isNotBlank() } ?: titleEn?.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("Anime row ${id} has no Arabic or English title")
 
         return newAnimeSearchResponse(itemTitle, "${mainUrl.trimEnd('/')}/anime/$itemSlug/") {
             posterUrl = coverImage

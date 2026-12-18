@@ -238,7 +238,7 @@ class DonghuaArabic : MainAPI() {
         val episode = try {
             app.get(
                 "$SUPABASE_URL/rest/v1/episodes",
-                headers = apiHeaders,
+                headers = apiHeaders(),
                 params = mapOf(
                     "select" to "id,title,quality,video_sources",
                     "id" to "eq.$episodeId",
@@ -286,6 +286,20 @@ class DonghuaArabic : MainAPI() {
         return found
     }
 
+    private fun sourceLabel(hint: String, url: String): String {
+        if (hint != "Server") return hint
+        val host = url.substringAfter("://").substringBefore('/').substringBefore(':').removePrefix("www.")
+        return when {
+            "bitchute.com" in host -> "BitChute"
+            "rumble.com" in host || "rumble.cloud" in host -> "Rumble"
+            "odysee.com" in host || "odycdn.com" in host -> "Odysee"
+            "ok.ru" in host || "okcdn.ru" in host -> "OK.ru"
+            "dailymotion.com" in host || "dmcdn.net" in host -> "Dailymotion"
+            host.isNotBlank() -> host
+            else -> "Server"
+        }
+    }
+
     private fun readVideoSources(node: JsonNode?): List<VideoSource> {
         if (node == null || node.isNull) return emptyList()
         val root = if (node.isTextual) {
@@ -308,7 +322,7 @@ class DonghuaArabic : MainAPI() {
                         if (value != null && value.isTextual) {
                             val candidate = value.asText().trim()
                             if (candidate.startsWith("https://") || candidate.startsWith("http://")) {
-                                found[candidate] = VideoSource(label, candidate)
+                                found[candidate] = VideoSource(sourceLabel(label, candidate), candidate)
                             }
                         }
                     }
@@ -329,7 +343,7 @@ class DonghuaArabic : MainAPI() {
                 current.isTextual -> {
                     val candidate = current.asText().trim()
                     if (candidate.startsWith("https://") || candidate.startsWith("http://")) {
-                        found[candidate] = VideoSource(hint, candidate)
+                        found[candidate] = VideoSource(sourceLabel(hint, candidate), candidate)
                     }
                 }
             }

@@ -86,12 +86,18 @@ class DonghuaArabic : MainAPI() {
                 emptyList()
             }
 
-            val tokenPattern = Regex("""[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}""")
-            scriptUrls.asSequence()
-                .mapNotNull { scriptUrl -> runCatching { app.get(scriptUrl).text }.getOrNull() }
-                .mapNotNull { script -> tokenPattern.find(script)?.value }
-                .firstOrNull()
-                ?.also { cachedApiKey = it }
+            val tokenPattern = Regex("""[A-Za-z0-9_-]{20,}\\.[A-Za-z0-9_-]{20,}\\.[A-Za-z0-9_-]{20,}""")
+            var discoveredKey: String? = null
+            for (scriptUrl in scriptUrls) {
+                val script = try {
+                    app.get(scriptUrl).text
+                } catch (_: Exception) {
+                    continue
+                }
+                discoveredKey = tokenPattern.find(script)?.value
+                if (!discoveredKey.isNullOrBlank()) break
+            }
+            discoveredKey?.also { cachedApiKey = it }
                 ?: throw IllegalStateException("The public Supabase key was not found in the site scripts")
         }
 
@@ -203,13 +209,13 @@ class DonghuaArabic : MainAPI() {
             emptyList()
         }
 
-        val episodes = episodeRows.mapNotNull { episode ->
-            val episodeId = episode.id ?: return@mapNotNull null
-            val number = episode.episodeNumber?.toInt()
+        val episodes = episodeRows.mapNotNull { episodeItem ->
+            val episodeId = episodeItem.id ?: return@mapNotNull null
+            val number = episodeItem.episodeNumber?.toInt()
             newEpisode(episodeId) {
-                name = episode.title?.takeIf { it.isNotBlank() }
+                name = episodeItem.title?.takeIf { it.isNotBlank() }
                     ?: "الحلقة ${number ?: ""}".trim()
-                episode = number
+                this.episode = number
             }
         }
 

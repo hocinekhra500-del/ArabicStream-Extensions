@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties
 import com.fasterxml.jackson.annotation.JsonProperty
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.lagradost.cloudstream3.DubStatus
 import com.lagradost.cloudstream3.HomePageResponse
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.MainPageRequest
@@ -85,7 +86,7 @@ class DonghuaArabic : MainAPI() {
     }
 
     private fun AnimeItem.toSearchResponse(): SearchResponse? {
-        val itemId = id ?: return null
+        if (id.isNullOrBlank()) return null
         val itemSlug = slug ?: return null
         val itemTitle = title?.takeIf { it.isNotBlank() } ?: titleEn ?: return null
 
@@ -192,7 +193,7 @@ class DonghuaArabic : MainAPI() {
             plot = anime.description
             tags = anime.genres
             year = anime.year
-            this.episodes = episodes
+            this.episodes = mutableMapOf(DubStatus.Subbed to episodes)
         }
     }
 

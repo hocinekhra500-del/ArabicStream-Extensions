@@ -67,14 +67,43 @@ class DonghuaArabic : MainAPI() {
         com.lagradost.cloudstream3.mainPage("latest", "أحدث الإضافات"),
     )
 
-    private val apiHeaders = mapOf(
-        "apikey" to "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJ1Zm1zbmhza2Z0YnJqdmFnZnR2Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzc4NDIwMzcsImV4cCI6MjA5MzQxODAzN30.ZaBufGc1I8YEsXGtBd6-BGwt-2CHKv0l5q95laI4P44",
-        "accept" to "application/json",
-        "accept-profile" to "public",
-        "content-profile" to "public",
-        "origin" to mainUrl.trimEnd('/'),
-        "referer" to mainUrl,
-    )
+    private var cachedApiKey: String? = null
+
+    private suspend fun apiHeaders(): Map<String, String> {
+        val key = cachedApiKey ?: run {
+            val scriptUrls = try {
+                app.get(mainUrl).document.select("script[src]").mapNotNull { element ->
+                    val src = element.attr("src").trim()
+                    when {
+                        src.isBlank() -> null
+                        src.startsWith("https://") || src.startsWith("http://") -> src
+                        src.startsWith("//") -> "https:$src"
+                        src.startsWith("/") -> mainUrl.trimEnd('/') + src
+                        else -> mainUrl + src
+                    }
+                }
+            } catch (_: Exception) {
+                emptyList()
+            }
+
+            val tokenPattern = Regex("""[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}""")
+            scriptUrls.asSequence()
+                .mapNotNull { scriptUrl -> runCatching { app.get(scriptUrl).text }.getOrNull() }
+                .mapNotNull { script -> tokenPattern.find(script)?.value }
+                .firstOrNull()
+                ?.also { cachedApiKey = it }
+                ?: throw IllegalStateException("The public Supabase key was not found in the site scripts")
+        }
+
+        return mapOf(
+            "apikey" to key,
+            "accept" to "application/json",
+            "accept-profile" to "public",
+            "content-profile" to "public",
+            "origin" to mainUrl.trimEnd('/'),
+            "referer" to mainUrl,
+        )
+    }
 
     private suspend fun animeRows(params: Map<String, String>): List<AnimeItem> {
         return try {
@@ -90,7 +119,7 @@ class DonghuaArabic : MainAPI() {
         val itemSlug = slug ?: return null
         val itemTitle = title?.takeIf { it.isNotBlank() } ?: titleEn ?: return null
 
-        return newAnimeSearchResponse(itemTitle, "$mainUrl/anime/$itemSlug/") {
+        return newAnimeSearchResponse(itemTitle, "${mainUrl.trimEnd('/')}/anime/$itemSlug/") {
             posterUrl = coverImage
             year = this@toSearchResponse.year
             otherName = titleEn
@@ -161,7 +190,7 @@ class DonghuaArabic : MainAPI() {
         val episodeRows = try {
             app.get(
                 "$SUPABASE_URL/rest/v1/episodes",
-                headers = apiHeaders,
+                headers = apiHeaders(),
                 params = mapOf(
                     "select" to "id,anime_id,episode_number,episode_end,quality,title,content_type,is_published,scheduled_publish_at",
                     "anime_id" to "eq.$animeId",

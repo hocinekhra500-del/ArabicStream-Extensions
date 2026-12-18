@@ -64,9 +64,22 @@ private fun parseAnimeItems(json: String): List<AnimeItem> {
     if (!root.isArray) {
         throw IllegalStateException("Expected an array from Supabase, got ${root.nodeType}; body=${json.take(500)}")
     }
+    fun text(node: JsonNode, key: String): String? =
+        node.get(key)?.takeUnless { it.isNull }?.asText()
     return root.mapIndexed { index, node ->
         try {
-            mapper.treeToValue(node, AnimeItem::class.java)
+            AnimeItem(
+                id = text(node, "id"),
+                title = text(node, "title"),
+                titleEn = text(node, "title_en"),
+                description = text(node, "description"),
+                coverImage = text(node, "cover_image"),
+                genres = node.get("genres")?.takeIf { it.isArray }?.mapNotNull { it.takeUnless(JsonNode::isNull)?.asText() },
+                episodesCount = node.get("episodes_count")?.takeUnless { it.isNull }?.asInt(),
+                rating = node.get("rating")?.takeUnless { it.isNull }?.asDouble(),
+                year = node.get("year")?.takeUnless { it.isNull }?.asInt(),
+                slug = text(node, "slug"),
+            )
         } catch (e: Exception) {
             throw IllegalStateException("Could not parse anime row #${index + 1}: ${e.message}; row=${node.toString().take(300)}", e)
         }
@@ -83,9 +96,21 @@ private fun parseEpisodeItems(json: String): List<EpisodeItem> {
     if (!root.isArray) {
         throw IllegalStateException("Expected episodes array, got ${root.nodeType}; body=${json.take(500)}")
     }
+    fun text(node: JsonNode, key: String): String? =
+        node.get(key)?.takeUnless { it.isNull }?.asText()
+    fun number(node: JsonNode, key: String): Double? =
+        node.get(key)?.takeUnless { it.isNull }?.asDouble()
     return root.mapIndexed { index, node ->
         try {
-            mapper.treeToValue(node, EpisodeItem::class.java)
+            EpisodeItem(
+                id = text(node, "id"),
+                episodeNumber = number(node, "episode_number"),
+                episodeEnd = number(node, "episode_end"),
+                title = text(node, "title"),
+                quality = text(node, "quality"),
+                contentType = text(node, "content_type"),
+                videoSources = node.get("video_sources"),
+            )
         } catch (e: Exception) {
             throw IllegalStateException("Could not parse episode row #${index + 1}: ${e.message}; row=${node.toString().take(300)}", e)
         }

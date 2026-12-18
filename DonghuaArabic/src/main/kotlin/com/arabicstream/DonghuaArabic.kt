@@ -80,7 +80,7 @@ class DonghuaArabic : MainAPI() {
             // Supabase legacy anon keys are JWTs; newer public keys use sb_publishable_.
             // Search both the page itself (including inline scripts) and its JavaScript bundles.
             val keyPatterns = listOf(
-                Regex("""eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}"""),
+                Regex("""eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"""),
                 Regex("""sb_publishable_[A-Za-z0-9_-]+""")
             )
             fun findPublicKey(text: String): String? =

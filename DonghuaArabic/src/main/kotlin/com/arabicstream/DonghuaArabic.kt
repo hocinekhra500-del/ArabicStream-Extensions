@@ -482,7 +482,7 @@ class DonghuaArabic : MainAPI() {
 
         // The API sometimes stores a complete iframe element in the "url" field.
         val attributeRegex = Regex(
-            """(?is)\\b(?:src|data-src|data-url|data-embed|href)\\s*=\\s*["']([^"']+)["']"""
+            """(?is)\b(?:src|data-src|data-url|data-embed|href)\s*=\s*["']([^"']+)["']"""
         )
         attributeRegex.findAll(normalized).forEach { match ->
             val candidate = match.groupValues[1].trim()
@@ -495,7 +495,7 @@ class DonghuaArabic : MainAPI() {
 
         // Also accept unquoted embed attributes used by some players.
         val unquotedRegex = Regex(
-            """(?is)\\b(?:src|data-src|data-url|data-embed)\\s*=\\s*(https?://[^\\s>]+)"""
+            """(?is)\b(?:src|data-src|data-url|data-embed)\s*=\s*(https?://[^\s>]+)"""
         )
         unquotedRegex.findAll(normalized).forEach { match ->
             urls += match.groupValues[1].trimEnd('"', '\'', '>', '/', ';')

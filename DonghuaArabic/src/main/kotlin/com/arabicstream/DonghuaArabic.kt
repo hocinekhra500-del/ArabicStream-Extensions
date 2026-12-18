@@ -71,34 +71,46 @@ class DonghuaArabic : MainAPI() {
 
     private suspend fun apiHeaders(): Map<String, String> {
         val key = cachedApiKey ?: run {
-            val scriptUrls = try {
-                app.get(mainUrl).document.select("script[src]").mapNotNull { element ->
-                    val src = element.attr("src").trim()
-                    when {
-                        src.isBlank() -> null
-                        src.startsWith("https://") || src.startsWith("http://") -> src
-                        src.startsWith("//") -> "https:$src"
-                        src.startsWith("/") -> mainUrl.trimEnd('/') + src
-                        else -> mainUrl + src
-                    }
-                }
-            } catch (_: Exception) {
-                emptyList()
+            val html = try {
+                app.get(mainUrl).text
+            } catch (e: Exception) {
+                throw IllegalStateException("Could not open DonghuaArabic website: ${e.message}")
             }
 
-            val tokenPattern = Regex("""[A-Za-z0-9_-]{20,}\\.[A-Za-z0-9_-]{20,}\\.[A-Za-z0-9_-]{20,}""")
-            var discoveredKey: String? = null
-            for (scriptUrl in scriptUrls) {
-                val script = try {
-                    app.get(scriptUrl).text
+            // Supabase legacy anon keys are JWTs; newer public keys use sb_publishable_.
+            // Search both the page itself (including inline scripts) and its JavaScript bundles.
+            val keyPatterns = listOf(
+                Regex("""eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}"""),
+                Regex("""sb_publishable_[A-Za-z0-9_-]+""")
+            )
+            fun findPublicKey(text: String): String? =
+                keyPatterns.firstNotNullOfOrNull { pattern -> pattern.find(text)?.value }
+
+            var discoveredKey = findPublicKey(html)
+            if (discoveredKey == null) {
+                val scriptUrls = try {
+                    app.get(mainUrl).document.select("script[src]").mapNotNull { element ->
+                        val src = element.attr("src").trim()
+                        if (src.isBlank()) null
+                        else runCatching { java.net.URI(mainUrl).resolve(src).toString() }.getOrNull()
+                    }.distinct()
                 } catch (_: Exception) {
-                    continue
+                    emptyList()
                 }
-                discoveredKey = tokenPattern.find(script)?.value
-                if (!discoveredKey.isNullOrBlank()) break
+
+                for (scriptUrl in scriptUrls) {
+                    val script = try {
+                        app.get(scriptUrl).text
+                    } catch (_: Exception) {
+                        continue
+                    }
+                    discoveredKey = findPublicKey(script)
+                    if (discoveredKey != null) break
+                }
             }
+
             discoveredKey?.also { cachedApiKey = it }
-                ?: throw IllegalStateException("The public Supabase key was not found in the site scripts")
+                ?: throw IllegalStateException("No public Supabase key found in the website HTML or JavaScript bundles")
         }
 
         return mapOf(

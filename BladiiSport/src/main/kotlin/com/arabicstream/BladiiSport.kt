@@ -131,7 +131,6 @@ class BladiiSport : MainAPI() {
         val poster = match.optText("home_logo") ?: match.optText("away_logo")
         return newLiveSearchResponse(title, itemUrl, TvType.Live) {
             this.posterUrl = poster
-            this.otherName = comp.takeIf { it.isNotBlank() }
         }
     }
 

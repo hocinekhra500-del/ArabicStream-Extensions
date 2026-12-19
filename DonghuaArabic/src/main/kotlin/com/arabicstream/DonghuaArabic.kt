@@ -997,3 +997,19 @@ class DonghuaArabic : MainAPI() {
                             addCandidate(value.asText().trim(), label)
                         }
                     }
+                    val fields = current.fields()
+                    while (fields.hasNext()) {
+                        val entry = fields.next()
+                        if (entry.key !in urlKeys && entry.value.isContainerNode) {
+                            visit(entry.value, label)
+                        }
+                    }
+                }
+                current.isTextual -> addCandidate(current.asText().trim(), hint)
+            }
+        }
+
+        visit(root)
+        return found.values.toList()
+    }
+}

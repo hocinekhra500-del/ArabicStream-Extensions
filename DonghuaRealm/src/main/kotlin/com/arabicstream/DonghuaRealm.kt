@@ -142,13 +142,11 @@ class DonghuaRealm : MainAPI() {
             newMovieSearchResponse(title, "$SITE_URL/movies/$slug", TvType.AnimeMovie) {
                 this.posterUrl = poster
                 this.year = yearVal
-                this.otherName = other
             }
         } else {
             newAnimeSearchResponse(title, "$SITE_URL/series/$slug", TvType.Anime) {
                 this.posterUrl = poster
                 this.year = yearVal
-                this.otherName = other
             }
         }
     }

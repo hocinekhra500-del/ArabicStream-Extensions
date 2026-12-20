@@ -1,4 +1,4 @@
-version = 1
+version = 2
 cloudstream {
     description = "مصدر أنمي وأفلام دونغهوا مترجمة من موقع عالم الدونغهوا (Donghua Realm)"
     authors = listOf("ArabicStream")

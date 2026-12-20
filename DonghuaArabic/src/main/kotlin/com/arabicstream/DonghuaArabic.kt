@@ -392,16 +392,18 @@ class DonghuaArabic : MainAPI() {
                 when {
                     directType != null -> {
                         val safeUrl = encodeNonAsciiUrl(url)
+                        val linkReferer = when {
+                            "bitchute.com" in lowerUrl -> "https://www.bitchute.com/"
+                            "okcdn.ru" in lowerUrl || "ok.ru" in lowerUrl -> "https://ok.ru/"
+                            "odycdn.com" in lowerUrl || "odysee.com" in lowerUrl -> "https://odysee.com/"
+                            "rumble.cloud" in lowerUrl || "rumble.com" in lowerUrl -> "https://rumble.com/"
+                            else -> mainUrl
+                        }
                         callback(
                             newExtractorLink(name, sourceLabel(source.label, safeUrl), safeUrl, directType) {
-                                referer = when {
-                                    "bitchute.com" in lowerUrl -> "https://www.bitchute.com/"
-                                    "okcdn.ru" in lowerUrl || "ok.ru" in lowerUrl -> "https://ok.ru/"
-                                    "odycdn.com" in lowerUrl || "odysee.com" in lowerUrl -> "https://odysee.com/"
-                                    "rumble.cloud" in lowerUrl || "rumble.com" in lowerUrl -> "https://rumble.com/"
-                                    else -> mainUrl
-                                }
-                                this.quality = getQualityFromName(episode.quality)
+                                referer = linkReferer
+                                this.quality = parseQualityInt(episode.quality)
+                                this.headers = mapOf("User-Agent" to BROWSER_UA)
                             }
                         )
                         true
@@ -505,6 +507,32 @@ class DonghuaArabic : MainAPI() {
         return null
     }
 
+    private fun parseQualityInt(hint: String?): Int {
+        if (hint.isNullOrBlank()) return getQualityFromName(null)
+        val normalized = when {
+            hint.contains("4k", ignoreCase = true) || hint.contains("2160") -> "2160p"
+            hint.contains("2k", ignoreCase = true) || hint.contains("1440") -> "1440p"
+            hint.contains("1080") -> "1080p"
+            hint.contains("720") -> "720p"
+            hint.contains("480") -> "480p"
+            hint.contains("360") -> "360p"
+            hint.contains("240") -> "240p"
+            hint.contains("144") -> "144p"
+            else -> hint
+        }
+        return getQualityFromName(normalized)
+    }
+
+    private fun formatBitrate(kbps: Int?): String {
+        if (kbps == null || kbps <= 0) return ""
+        return if (kbps >= 1000) {
+            val mbps = kbps / 1000.0
+            String.format(java.util.Locale.US, " · %.1f Mbps", mbps)
+        } else {
+            " · ${kbps} kbps"
+        }
+    }
+
     private suspend fun extractRumble(
         inputUrl: String,
         label: String,
@@ -523,14 +551,25 @@ class DonghuaArabic : MainAPI() {
         }
 
         val added = linkedSetOf<String>()
-        suspend fun emitLink(mediaUrl: String, linkType: ExtractorLinkType, qualityHint: String?) {
+        suspend fun emitLink(
+            mediaUrl: String,
+            linkType: ExtractorLinkType,
+            qualityHint: String?,
+            displaySuffix: String? = null,
+            explicitQuality: Int? = null
+        ) {
             val clean = mediaUrl.replace("\\/", "/").replace("\\u0026", "&").trim()
             if (clean.isBlank() || !added.add(clean)) return
+            val baseName = sourceLabel(label, clean)
+            val fullName = if (displaySuffix.isNullOrBlank()) baseName else "$baseName ($displaySuffix)"
             callback(
-                newExtractorLink(name, sourceLabel(label, clean), clean, linkType) {
+                newExtractorLink(name, fullName, clean, linkType) {
                     referer = "https://rumble.com/"
-                    this.quality = getQualityFromName(qualityHint ?: episodeQuality)
-                    this.headers = mapOf("User-Agent" to BROWSER_UA)
+                    this.quality = explicitQuality ?: parseQualityInt(qualityHint ?: episodeQuality)
+                    this.headers = mapOf(
+                        "User-Agent" to BROWSER_UA,
+                        "Origin" to "https://rumble.com",
+                    )
                 }
             )
         }
@@ -541,17 +580,54 @@ class DonghuaArabic : MainAPI() {
             val uaJson = extractBalancedJsonObject(html, braceIdx)
             if (uaJson != null) {
                 val uaNode = runCatching { ObjectMapper().readTree(uaJson) }.getOrNull()
+
+                // Rumble's modern player serves per-quality HLS chunklists under ua.tar.
+                // Emitting each quality explicitly lets CloudStream users pick 1080p/720p/480p
+                // directly instead of stalling on the top 1440p (2K) variant.
+                val tarNode = uaNode?.get("tar")
+                if (tarNode != null && tarNode.isObject) {
+                    val variants = mutableListOf<Triple<Int, String, Int?>>()
+                    val tarFields = tarNode.fields()
+                    while (tarFields.hasNext()) {
+                        val (qKey, qNode) = tarFields.next()
+                        val chunklistUrl = qNode?.get("url")?.takeUnless { it.isNull }?.asText() ?: continue
+                        val qNum = qKey.toIntOrNull() ?: qNode.get("meta")?.get("h")?.asInt() ?: continue
+                        val bitrate = qNode.get("meta")?.get("bitrate")?.takeUnless { it.isNull }?.asInt()
+                        variants += Triple(qNum, chunklistUrl, bitrate)
+                    }
+                    // Emit smooth HD/SD variants cleanly; cap 1440p/2K so users can still select it explicitly.
+                    variants.sortedByDescending { it.first }.forEach { (qNum, chunklistUrl, bitrate) ->
+                        val suffix = "HLS ${qNum}p${formatBitrate(bitrate)}"
+                        emitLink(
+                            mediaUrl = chunklistUrl,
+                            linkType = ExtractorLinkType.M3U8,
+                            qualityHint = "${qNum}p",
+                            displaySuffix = suffix,
+                            explicitQuality = parseQualityInt("${qNum}p")
+                        )
+                    }
+                }
+
+                // Keep adaptive HLS master playlist labeled clearly (defaulting priority to 1080p so
+                // Auto ABR can adapt down smoothly when needed without being buried as Unknown).
                 val hlsUrl = uaNode?.get("hls")?.get("auto")?.get("url")?.takeUnless { it.isNull }?.asText()
                 if (!hlsUrl.isNullOrBlank()) {
-                    emitLink(hlsUrl, ExtractorLinkType.M3U8, episodeQuality)
+                    emitLink(
+                        mediaUrl = hlsUrl,
+                        linkType = ExtractorLinkType.M3U8,
+                        qualityHint = episodeQuality,
+                        displaySuffix = "HLS Auto",
+                        explicitQuality = parseQualityInt("1080p")
+                    )
                 }
+
                 val mp4Fields = uaNode?.get("mp4")?.fields()
                 if (mp4Fields != null) {
                     while (mp4Fields.hasNext()) {
                         val (qKey, qNode) = mp4Fields.next()
                         val mp4Url = qNode?.get("url")?.takeUnless { it.isNull }?.asText()
                         if (!mp4Url.isNullOrBlank()) {
-                            emitLink(mp4Url, ExtractorLinkType.VIDEO, "${qKey}p")
+                            emitLink(mp4Url, ExtractorLinkType.VIDEO, "${qKey}p", "MP4 ${qKey}p")
                         }
                     }
                 }
@@ -565,7 +641,7 @@ class DonghuaArabic : MainAPI() {
                 RegexOption.IGNORE_CASE
             ).findAll(normalized).map { it.value }.distinct().toList()
             for (hlsUrl in hlsMatches) {
-                emitLink(hlsUrl, ExtractorLinkType.M3U8, episodeQuality)
+                emitLink(hlsUrl, ExtractorLinkType.M3U8, episodeQuality, "HLS Auto")
             }
         }
 
@@ -577,7 +653,7 @@ class DonghuaArabic : MainAPI() {
             ).findAll(normalized).map { it.value }.distinct().toList()
             for (mp4Url in mp4Matches) {
                 val q = Regex("""(144|240|360|480|720|1080|1440|2160)p""").find(mp4Url)?.value
-                emitLink(mp4Url, ExtractorLinkType.VIDEO, q)
+                emitLink(mp4Url, ExtractorLinkType.VIDEO, q, if (q != null) "MP4 $q" else "MP4")
             }
         }
 
@@ -590,70 +666,83 @@ class DonghuaArabic : MainAPI() {
         episodeQuality: String?,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val html = try {
-            app.get(inputUrl, headers = mapOf("User-Agent" to BROWSER_UA, "Referer" to mainUrl)).text
-        } catch (_: Exception) {
-            ""
-        }
-
         val added = linkedSetOf<String>()
         suspend fun emitMedia(mediaUrl: String) {
             val clean = mediaUrl.replace("\\/", "/").replace("&amp;", "&").trim()
             if (clean.isBlank() || !added.add(clean)) return
             val isHls = clean.substringBefore('?').lowercase().endsWith(".m3u8")
+            val suffix = if (isHls) "HLS" else "MP4"
             callback(
                 newExtractorLink(
                     name,
-                    sourceLabel(label, clean),
+                    "${sourceLabel(label, clean)} ($suffix)",
                     clean,
                     if (isHls) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
                 ) {
                     referer = "https://www.bitchute.com/"
-                    this.quality = getQualityFromName(episodeQuality)
-                    this.headers = mapOf("User-Agent" to BROWSER_UA)
+                    this.quality = parseQualityInt(episodeQuality)
+                    this.headers = mapOf(
+                        "User-Agent" to BROWSER_UA,
+                        "Origin" to "https://www.bitchute.com",
+                    )
                 }
             )
         }
 
-        if (html.isNotBlank()) {
-            val normalized = html.replace("\\/", "/").replace("&amp;", "&")
-            val matches = Regex(
-                """https?://[^\s"'<>\\]+?\.(?:mp4|m3u8)(?:\?[^\s"'<>\\]*)?""",
-                RegexOption.IGNORE_CASE
-            ).findAll(normalized).map { it.value.trimEnd(',', ';', ')', ']') }.distinct().toList()
-            for (mediaUrl in matches) {
-                emitMedia(mediaUrl)
+        // Prefer BitChute's canonical media API first to avoid picking preview/unrelated URLs from HTML.
+        val videoId = Regex("""bitchute\.com/(?:embed|video)/([A-Za-z0-9_-]+)""", RegexOption.IGNORE_CASE)
+            .find(inputUrl)?.groupValues?.getOrNull(1)
+        if (!videoId.isNullOrBlank()) {
+            val apiText = try {
+                app.post(
+                    "https://api.bitchute.com/api/beta/video/media",
+                    headers = mapOf(
+                        "User-Agent" to BROWSER_UA,
+                        "Origin" to "https://www.bitchute.com",
+                        "Referer" to "https://www.bitchute.com/",
+                    ),
+                    requestBody = """{"video_id":"$videoId"}"""
+                        .toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull())
+                ).text
+            } catch (_: Exception) {
+                ""
+            }
+            if (apiText.isNotBlank()) {
+                val mediaUrl = runCatching {
+                    ObjectMapper().readTree(apiText).get("media_url")?.takeUnless { it.isNull }?.asText()
+                }.getOrNull()
+                if (!mediaUrl.isNullOrBlank()) emitMedia(mediaUrl)
             }
         }
 
         if (added.isEmpty()) {
-            val videoId = Regex("""bitchute\.com/(?:embed|video)/([A-Za-z0-9_-]+)""", RegexOption.IGNORE_CASE)
-                .find(inputUrl)?.groupValues?.getOrNull(1)
-            if (!videoId.isNullOrBlank()) {
-                val apiText = try {
-                    app.post(
-                        "https://api.bitchute.com/api/beta/video/media",
-                        headers = mapOf(
-                            "User-Agent" to BROWSER_UA,
-                            "Origin" to "https://www.bitchute.com",
-                            "Referer" to "https://www.bitchute.com/",
-                        ),
-                        requestBody = """{"video_id":"$videoId"}"""
-                            .toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull())
-                    ).text
-                } catch (_: Exception) {
-                    ""
-                }
-                if (apiText.isNotBlank()) {
-                    val mediaUrl = runCatching {
-                        ObjectMapper().readTree(apiText).get("media_url")?.takeUnless { it.isNull }?.asText()
-                    }.getOrNull()
-                    if (!mediaUrl.isNullOrBlank()) emitMedia(mediaUrl)
+            val html = try {
+                app.get(inputUrl, headers = mapOf("User-Agent" to BROWSER_UA, "Referer" to mainUrl)).text
+            } catch (_: Exception) {
+                ""
+            }
+            if (html.isNotBlank()) {
+                val normalized = html.replace("\\/", "/").replace("&amp;", "&")
+                val matches = Regex(
+                    """https?://[^\s"'<>\\]+?\.(?:mp4|m3u8)(?:\?[^\s"'<>\\]*)?""",
+                    RegexOption.IGNORE_CASE
+                ).findAll(normalized).map { it.value.trimEnd(',', ';', ')', ']') }.distinct().toList()
+                for (mediaUrl in matches) {
+                    emitMedia(mediaUrl)
                 }
             }
         }
 
         return added.isNotEmpty()
+    }
+
+    private fun extractOdyseeLbryUri(inputUrl: String): String? {
+        val decoded = runCatching { java.net.URLDecoder.decode(inputUrl, "UTF-8") }.getOrDefault(inputUrl)
+        val path = decoded.substringBefore('?').substringBefore('#')
+        val match = Regex("""odysee\.com/(?:\$/embed/)?(@[^/]+/[^/]+)""", RegexOption.IGNORE_CASE).find(path)
+            ?: return null
+        val slug = match.groupValues[1].replace(":", "#")
+        return "lbry://$slug"
     }
 
     private suspend fun extractOdysee(
@@ -662,51 +751,106 @@ class DonghuaArabic : MainAPI() {
         episodeQuality: String?,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val html = try {
-            app.get(inputUrl, headers = mapOf("User-Agent" to BROWSER_UA, "Referer" to mainUrl)).text
-        } catch (_: Exception) {
-            return false
-        }
-
-        val normalized = html.replace("\\/", "/").replace("\\u0026", "&").replace("&amp;", "&")
-        val candidates = linkedSetOf<String>()
-
-        Regex("\"contentUrl\"\\s*:\\s*\"([^\"]+)\"")
-            .findAll(normalized)
-            .forEach { match ->
-                val v = match.groupValues[1].trim()
-                if (v.startsWith("http://", true) || v.startsWith("https://", true)) {
-                    candidates += v
-                }
-            }
-
-        if (candidates.isEmpty()) {
-            Regex("""https?://player\.odycdn\.com/api/v\d+/streams/[^\s"'<>\\]+""", RegexOption.IGNORE_CASE)
-                .findAll(normalized)
-                .forEach { candidates += it.value.trimEnd(',', ';', ')', ']') }
-        }
-
-        if (candidates.isEmpty()) {
-            Regex("""https?://[^\s"'<>\\]+?\.(?:m3u8|mp4)(?:\?[^\s"'<>\\]*)?""", RegexOption.IGNORE_CASE)
-                .findAll(normalized)
-                .forEach { candidates += it.value.trimEnd(',', ';', ')', ']') }
-        }
-
-        var found = false
-        for (rawMedia in candidates) {
-            val safeUrl = encodeNonAsciiUrl(rawMedia)
-            val path = safeUrl.substringBefore('?').lowercase()
-            val type = if (path.endsWith(".m3u8")) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+        val added = linkedSetOf<String>()
+        suspend fun emitOdysee(mediaUrl: String, type: ExtractorLinkType, suffix: String, qualityHint: String? = null) {
+            val safeUrl = encodeNonAsciiUrl(mediaUrl.trim())
+            if (safeUrl.isBlank() || !added.add(safeUrl)) return
             callback(
-                newExtractorLink(name, sourceLabel(label, safeUrl), safeUrl, type) {
+                newExtractorLink(name, "${sourceLabel(label, safeUrl)} ($suffix)", safeUrl, type) {
                     referer = "https://odysee.com/"
-                    this.quality = getQualityFromName(episodeQuality)
-                    this.headers = mapOf("User-Agent" to BROWSER_UA)
+                    this.quality = parseQualityInt(qualityHint ?: episodeQuality)
+                    this.headers = mapOf(
+                        "User-Agent" to BROWSER_UA,
+                        "Origin" to "https://odysee.com",
+                    )
                 }
             )
-            found = true
         }
-        return found
+
+        // Prefer Odysee's public metadata API (v6 streams avoid frequent HTTP 429 on legacy v3/free URLs).
+        val lbryUri = extractOdyseeLbryUri(inputUrl)
+        if (!lbryUri.isNullOrBlank()) {
+            val apiResp = try {
+                val payload = ObjectMapper().writeValueAsString(
+                    mapOf("method" to "get", "params" to mapOf("uri" to lbryUri))
+                )
+                app.post(
+                    "https://api.na-backend.odysee.com/api/v1/proxy",
+                    headers = mapOf(
+                        "User-Agent" to BROWSER_UA,
+                        "Origin" to "https://odysee.com",
+                        "Referer" to "https://odysee.com/",
+                    ),
+                    requestBody = payload.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull())
+                ).text
+            } catch (_: Exception) {
+                ""
+            }
+            if (apiResp.isNotBlank()) {
+                val streamUrl = runCatching {
+                    ObjectMapper().readTree(apiResp).get("result")?.get("streaming_url")?.takeUnless { it.isNull }?.asText()
+                }.getOrNull()
+                if (!streamUrl.isNullOrBlank()) {
+                    // Check if adaptive HLS master playlist has been transcoded for this stream.
+                    val baseWithoutExt = streamUrl.substringBefore('?').substringBeforeLast('.')
+                    val hlsCandidate = "$baseWithoutExt/master.m3u8"
+                    val hlsAvailable = runCatching {
+                        val r = app.get(
+                            hlsCandidate,
+                            headers = mapOf("User-Agent" to BROWSER_UA, "Referer" to "https://odysee.com/")
+                        )
+                        r.code in 200..299 && r.text.trimStart().startsWith("#EXTM3U")
+                    }.getOrDefault(false)
+                    if (hlsAvailable) {
+                        emitOdysee(hlsCandidate, ExtractorLinkType.M3U8, "HLS Auto", "1080p")
+                    }
+                    emitOdysee(streamUrl, ExtractorLinkType.VIDEO, "MP4")
+                }
+            }
+        }
+
+        if (added.isEmpty()) {
+            val html = try {
+                app.get(inputUrl, headers = mapOf("User-Agent" to BROWSER_UA, "Referer" to mainUrl)).text
+            } catch (_: Exception) {
+                return false
+            }
+
+            val normalized = html.replace("\\/", "/").replace("\\u0026", "&").replace("&amp;", "&")
+            val candidates = linkedSetOf<String>()
+
+            Regex("\"contentUrl\"\\s*:\\s*\"([^\"]+)\"")
+                .findAll(normalized)
+                .forEach { match ->
+                    val v = match.groupValues[1].trim()
+                    if (v.startsWith("http://", true) || v.startsWith("https://", true)) {
+                        candidates += v
+                    }
+                }
+
+            if (candidates.isEmpty()) {
+                Regex("""https?://player\.odycdn\.com/(?:api/v\d+|v\d+)/streams/[^\s"'<>\\]+""", RegexOption.IGNORE_CASE)
+                    .findAll(normalized)
+                    .forEach { candidates += it.value.trimEnd(',', ';', ')', ']') }
+            }
+
+            if (candidates.isEmpty()) {
+                Regex("""https?://[^\s"'<>\\]+?\.(?:m3u8|mp4)(?:\?[^\s"'<>\\]*)?""", RegexOption.IGNORE_CASE)
+                    .findAll(normalized)
+                    .forEach { candidates += it.value.trimEnd(',', ';', ')', ']') }
+            }
+
+            for (rawMedia in candidates) {
+                val path = rawMedia.substringBefore('?').lowercase()
+                val isHls = path.endsWith(".m3u8")
+                emitOdysee(
+                    rawMedia,
+                    if (isHls) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO,
+                    if (isHls) "HLS" else "MP4"
+                )
+            }
+        }
+        return added.isNotEmpty()
     }
 
     private fun normalizeOkRuEmbed(url: String): String? {
@@ -742,13 +886,13 @@ class DonghuaArabic : MainAPI() {
         } else metaRaw
 
         val added = linkedSetOf<String>()
-        suspend fun emitOk(mediaUrl: String, type: ExtractorLinkType, qualityHint: String?) {
+        suspend fun emitOk(mediaUrl: String, type: ExtractorLinkType, qualityHint: String?, suffix: String) {
             val clean = mediaUrl.trim()
             if (clean.isBlank() || !added.add(clean)) return
             callback(
-                newExtractorLink(name, sourceLabel(label, clean), clean, type) {
+                newExtractorLink(name, "${sourceLabel(label, clean)} ($suffix)", clean, type) {
                     referer = "https://ok.ru/"
-                    this.quality = getQualityFromName(qualityHint ?: episodeQuality)
+                    this.quality = parseQualityInt(qualityHint ?: episodeQuality)
                     this.headers = mapOf(
                         "Origin" to "https://ok.ru",
                         "User-Agent" to BROWSER_UA,
@@ -757,14 +901,12 @@ class DonghuaArabic : MainAPI() {
             )
         }
 
+        // Prefer adaptive HLS over DASH/progressive MP4 for smoother ExoPlayer playback.
         metaNode.get("hlsManifestUrl")?.takeUnless { it.isNull }?.asText()?.let {
-            emitOk(it, ExtractorLinkType.M3U8, episodeQuality)
+            emitOk(it, ExtractorLinkType.M3U8, episodeQuality ?: "1080p", "HLS Adaptive")
         }
         metaNode.get("ondemandHls")?.takeUnless { it.isNull }?.asText()?.let {
-            emitOk(it, ExtractorLinkType.M3U8, episodeQuality)
-        }
-        metaNode.get("ondemandDash")?.takeUnless { it.isNull }?.asText()?.let {
-            emitOk(it, ExtractorLinkType.DASH, episodeQuality)
+            emitOk(it, ExtractorLinkType.M3U8, episodeQuality ?: "1080p", "HLS Adaptive")
         }
 
         val qualityMap = mapOf(
@@ -782,8 +924,13 @@ class DonghuaArabic : MainAPI() {
             for (videoNode in videoNodes) {
                 val videoUrl = videoNode.get("url")?.takeUnless { it.isNull }?.asText() ?: continue
                 val qName = videoNode.get("name")?.takeUnless { it.isNull }?.asText()?.lowercase()
-                emitOk(videoUrl, ExtractorLinkType.VIDEO, qualityMap[qName] ?: qName)
+                val mapped = qualityMap[qName] ?: qName
+                emitOk(videoUrl, ExtractorLinkType.VIDEO, mapped, "MP4 ${mapped ?: ""}".trim())
             }
+        }
+
+        metaNode.get("ondemandDash")?.takeUnless { it.isNull }?.asText()?.let {
+            emitOk(it, ExtractorLinkType.DASH, episodeQuality, "DASH")
         }
 
         return added.isNotEmpty()
@@ -798,11 +945,17 @@ class DonghuaArabic : MainAPI() {
         val playbackId = Regex("""player\.mux\.com/([A-Za-z0-9_-]+)""", RegexOption.IGNORE_CASE)
             .find(inputUrl)?.groupValues?.getOrNull(1)
             ?: return false
-        val m3u8Url = "https://stream.mux.com/$playbackId.m3u8?redundant_streams=true"
+        // Omit redundant_streams=true: it bloats the master manifest from 13 lines to 85 lines
+        // with 9 duplicate audio groups pointing to a single US-Ashburn origin.
+        val m3u8Url = "https://stream.mux.com/$playbackId.m3u8"
         callback(
-            newExtractorLink(name, sourceLabel(label, m3u8Url), m3u8Url, ExtractorLinkType.M3U8) {
+            newExtractorLink(name, "${sourceLabel(label, m3u8Url)} (HLS Adaptive)", m3u8Url, ExtractorLinkType.M3U8) {
                 referer = "https://player.mux.com/"
-                this.quality = getQualityFromName(episodeQuality)
+                this.quality = parseQualityInt(episodeQuality ?: "1080p")
+                this.headers = mapOf(
+                    "User-Agent" to BROWSER_UA,
+                    "Origin" to "https://player.mux.com",
+                )
             }
         )
         return true
@@ -854,9 +1007,9 @@ class DonghuaArabic : MainAPI() {
             }.getOrDefault(0)
             if (probeCode in 200..299) {
                 callback(
-                    newExtractorLink(name, sourceLabel(label, m3u8Url), m3u8Url, ExtractorLinkType.M3U8) {
+                    newExtractorLink(name, "${sourceLabel(label, m3u8Url)} (HLS Auto)", m3u8Url, ExtractorLinkType.M3U8) {
                         referer = "https://www.dailymotion.com/"
-                        this.quality = getQualityFromName(episodeQuality)
+                        this.quality = parseQualityInt(episodeQuality)
                         this.headers = mapOf("User-Agent" to BROWSER_UA)
                     }
                 )
@@ -873,7 +1026,7 @@ class DonghuaArabic : MainAPI() {
         callback: (ExtractorLink) -> Unit
     ): Boolean {
         val page = try {
-            app.get(embedUrl, headers = mapOf("Referer" to mainUrl)).text
+            app.get(embedUrl, headers = mapOf("User-Agent" to BROWSER_UA, "Referer" to mainUrl)).text
         } catch (_: Exception) {
             return false
         }
@@ -906,9 +1059,11 @@ class DonghuaArabic : MainAPI() {
             callback(
                 newExtractorLink(name, sourceLabel(label, mediaUrl), mediaUrl, type) {
                     referer = embedUrl
-                    this.quality = getQualityFromName(qualityInUrl ?: episodeQuality)
-                    if ("okcdn.ru" in mediaUrl || "ok.ru" in embedUrl) {
-                        headers = mapOf("Origin" to "https://ok.ru")
+                    this.quality = parseQualityInt(qualityInUrl ?: episodeQuality)
+                    this.headers = if ("okcdn.ru" in mediaUrl || "ok.ru" in embedUrl) {
+                        mapOf("Origin" to "https://ok.ru", "User-Agent" to BROWSER_UA)
+                    } else {
+                        mapOf("User-Agent" to BROWSER_UA)
                     }
                 }
             )

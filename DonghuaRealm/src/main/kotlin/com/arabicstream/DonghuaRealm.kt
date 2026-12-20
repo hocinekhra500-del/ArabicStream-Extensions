@@ -304,9 +304,6 @@ class DonghuaRealm : MainAPI() {
         add("videoUrl", "سيرفر 1 (ترجمة منفصلة)", softQ)
         add("videoUrl2", "سيرفر 2 (ترجمة مدمجة)", hardQ)
         add("videoUrl3", "سيرفر 3", hardQ ?: softQ)
-        add("filemoonUrl", "Byse / Filemoon", hardQ ?: softQ)
-        add("earnvidsUrl", "Earnvids", hardQ ?: softQ)
-        add("vipServerUrl", "VIP سيرفر", softQ ?: hardQ)
 
         val bunnyId = node.optText("bunnyVideoId")
         if (!bunnyId.isNullOrBlank()) {
@@ -318,14 +315,19 @@ class DonghuaRealm : MainAPI() {
             list += VideoCandidate("Bunny Stream", bunnyUrl, softQ ?: hardQ)
         }
 
-        add("downloadUrl4k", "تحميل 4K", "2160p")
+        add("filemoonUrl", "Byse / Filemoon", hardQ ?: softQ)
+        add("earnvidsUrl", "Earnvids", hardQ ?: softQ)
+        add("vipServerUrl", "VIP سيرفر", softQ ?: hardQ)
+
+        // Prefer lighter progressive resolutions ahead of heavy 4K downloads.
         add("downloadUrl1080p", "تحميل 1080p", "1080p")
         add("downloadUrl720p", "تحميل 720p", "720p")
         add("downloadUrl480p", "تحميل 480p", "480p")
-        add("earnvidsDownload4k", "Earnvids 4K", "2160p")
         add("earnvidsDownload1080p", "Earnvids 1080p", "1080p")
         add("earnvidsDownload720p", "Earnvids 720p", "720p")
         add("earnvidsDownload480p", "Earnvids 480p", "480p")
+        add("downloadUrl4k", "تحميل 4K", "2160p")
+        add("earnvidsDownload4k", "Earnvids 4K", "2160p")
 
         return list.distinctBy { it.url }
     }
@@ -403,6 +405,37 @@ class DonghuaRealm : MainAPI() {
         return true
     }
 
+    private suspend fun probeContentLength(url: String, headers: Map<String, String>): Long? {
+        return runCatching {
+            val resp = app.head(url, headers = headers)
+            resp.headers["content-length"]?.toLongOrNull()
+                ?: resp.headers["Content-Length"]?.toLongOrNull()
+        }.getOrNull()
+    }
+
+    private fun formatFileSize(bytes: Long?): String? {
+        if (bytes == null || bytes <= 0L) return null
+        val mb = bytes / (1024.0 * 1024.0)
+        return if (mb >= 1024.0) {
+            String.format(java.util.Locale.US, "%.1f GB", mb / 1024.0)
+        } else {
+            String.format(java.util.Locale.US, "%.0f MB", mb)
+        }
+    }
+
+    private fun normalizedQualityLabel(hint: String?): String? {
+        if (hint.isNullOrBlank()) return null
+        return when {
+            hint.contains("4k", ignoreCase = true) || hint.contains("2160") -> "4K"
+            hint.contains("2k", ignoreCase = true) || hint.contains("1440") -> "2K"
+            hint.contains("1080") -> "1080p"
+            hint.contains("720") -> "720p"
+            hint.contains("480") -> "480p"
+            hint.contains("360") -> "360p"
+            else -> hint.trim()
+        }
+    }
+
     private suspend fun resolveCandidate(
         url: String,
         label: String,
@@ -416,15 +449,55 @@ class DonghuaRealm : MainAPI() {
         // 1. GoFile direct links (HTTP 206 Partial Content, zero auth required)
         if ("gofile.io/download/direct/" in lower) {
             val safeUrl = encodeUnsafeUrlChars(url)
+            val host = safeUrl.substringAfter("://").substringBefore('/').lowercase()
+            val isColdNode = host.startsWith("cold")
+            val isMkv = pathLower.endsWith(".mkv")
             val linkType = when {
                 pathLower.endsWith(".m3u8") -> ExtractorLinkType.M3U8
                 pathLower.endsWith(".mpd") -> ExtractorLinkType.DASH
                 else -> ExtractorLinkType.VIDEO
             }
+            val containerTag = when {
+                pathLower.endsWith(".m3u8") -> "HLS"
+                pathLower.endsWith(".mpd") -> "DASH"
+                isMkv -> "MKV"
+                else -> "MP4"
+            }
+            val reqHeaders = mapOf("User-Agent" to BROWSER_UA, "Referer" to "$SITE_URL/")
+            val sizeBytes = probeContentLength(safeUrl, reqHeaders)
+            val sizeLabel = formatFileSize(sizeBytes)
+            val isHuge = sizeBytes != null && sizeBytes >= 900L * 1024L * 1024L
+            val qHint = qualityFromUrl(url) ?: qualityHint
+            val realQualityInt = parseQualityInt(qHint)
+            val realQualityTag = normalizedQualityLabel(qHint)
+
+            // Cold GoFile archive nodes (cold-*.gofile.io) throttle single TCP streams (~4-5 Mbps)
+            // and large 1-2+ GB progressive MKV/4K uploads stall even on fast connections.
+            // Lower their CloudStream auto-select quality priority while displaying the true resolution,
+            // container, size, and server tier so users can still pick them manually.
+            val effectiveQuality = when {
+                isColdNode && (realQualityInt >= 2160 || isHuge || isMkv) -> parseQualityInt("480p")
+                isColdNode -> parseQualityInt("720p")
+                isHuge && (realQualityInt >= 2160 || isMkv) -> parseQualityInt("720p")
+                isHuge -> parseQualityInt("1080p")
+                else -> realQualityInt
+            }
+
+            val metaParts = buildList {
+                add("GoFile $containerTag")
+                if (realQualityTag != null) add(realQualityTag)
+                if (sizeLabel != null) add(sizeLabel)
+                when {
+                    isColdNode -> add("خادم بارد - قد يقطع")
+                    isHuge -> add("حجم كبير")
+                    !isMkv -> add("سريع")
+                }
+            }
+
             callback(
-                newExtractorLink(name, "$label (GoFile)", safeUrl, linkType) {
+                newExtractorLink(name, "$label (${metaParts.joinToString(" · ")})", safeUrl, linkType) {
                     this.referer = "$SITE_URL/"
-                    this.quality = parseQualityInt(qualityFromUrl(url) ?: qualityHint)
+                    this.quality = effectiveQuality
                     this.headers = mapOf("User-Agent" to BROWSER_UA)
                 }
             )
@@ -437,8 +510,16 @@ class DonghuaRealm : MainAPI() {
             if (fileId != null) {
                 val directUrl =
                     "https://drive.usercontent.google.com/download?id=$fileId&export=download&confirm=t"
+                val sizeBytes = probeContentLength(directUrl, mapOf("User-Agent" to BROWSER_UA))
+                val sizeLabel = formatFileSize(sizeBytes)
+                val qTag = normalizedQualityLabel(qualityHint)
+                val metaParts = buildList {
+                    add("Google Drive")
+                    if (qTag != null) add(qTag)
+                    if (sizeLabel != null) add(sizeLabel)
+                }
                 callback(
-                    newExtractorLink(name, "$label (Google Drive)", directUrl, ExtractorLinkType.VIDEO) {
+                    newExtractorLink(name, "$label (${metaParts.joinToString(" · ")})", directUrl, ExtractorLinkType.VIDEO) {
                         this.quality = parseQualityInt(qualityHint)
                         this.headers = mapOf("User-Agent" to BROWSER_UA)
                     }
@@ -463,21 +544,39 @@ class DonghuaRealm : MainAPI() {
                 )
         ) {
             val safeUrl = encodeUnsafeUrlChars(url)
+            val isMkv = pathLower.endsWith(".mkv")
             val linkType = when {
                 pathLower.endsWith(".m3u8") -> ExtractorLinkType.M3U8
                 pathLower.endsWith(".mpd") -> ExtractorLinkType.DASH
                 else -> ExtractorLinkType.VIDEO
             }
+            val qHint = qualityFromUrl(url) ?: qualityHint
+            val sizeBytes = if (linkType == ExtractorLinkType.VIDEO) {
+                probeContentLength(safeUrl, mapOf("User-Agent" to BROWSER_UA, "Referer" to "$SITE_URL/"))
+            } else null
+            val sizeLabel = formatFileSize(sizeBytes)
+            val isHuge = sizeBytes != null && sizeBytes >= 900L * 1024L * 1024L
+            val effectiveQuality = if (isHuge && isMkv) parseQualityInt("720p") else parseQualityInt(qHint)
+            val suffixParts = buildList {
+                when (linkType) {
+                    ExtractorLinkType.M3U8 -> add("HLS")
+                    ExtractorLinkType.DASH -> add("DASH")
+                    else -> add(if (isMkv) "MKV" else "MP4")
+                }
+                normalizedQualityLabel(qHint)?.let { add(it) }
+                if (sizeLabel != null) add(sizeLabel)
+            }
             callback(
-                newExtractorLink(name, label, safeUrl, linkType) {
-                    this.quality = parseQualityInt(qualityFromUrl(url) ?: qualityHint)
+                newExtractorLink(name, "$label (${suffixParts.joinToString(" · ")})", safeUrl, linkType) {
+                    this.referer = "$SITE_URL/"
+                    this.quality = effectiveQuality
                     this.headers = mapOf("User-Agent" to BROWSER_UA)
                 }
             )
             return true
         }
 
-        // 4. OK.ru (HLS + DASH + MP4)
+        // 4. OK.ru (HLS + MP4 + DASH)
         if ("ok.ru" in lower || "odnoklassniki.ru" in lower) {
             return extractOkRu(url, label, qualityHint, callback) ||
                 loadExtractor(normalizeOkRuEmbed(url) ?: url, "$SITE_URL/", subtitleCallback, callback)
@@ -543,11 +642,11 @@ class DonghuaRealm : MainAPI() {
         } else metaRaw
 
         val added = linkedSetOf<String>()
-        suspend fun emitOk(mediaUrl: String, type: ExtractorLinkType, qualityHint: String?) {
+        suspend fun emitOk(mediaUrl: String, type: ExtractorLinkType, qualityHint: String?, suffix: String) {
             val clean = mediaUrl.trim()
             if (clean.isBlank() || !added.add(clean)) return
             callback(
-                newExtractorLink(name, "$label (OK.ru)", clean, type) {
+                newExtractorLink(name, "$label (OK.ru $suffix)", clean, type) {
                     this.referer = "https://ok.ru/"
                     this.quality = parseQualityInt(qualityHint ?: episodeQuality)
                     this.headers = mapOf(
@@ -558,14 +657,12 @@ class DonghuaRealm : MainAPI() {
             )
         }
 
+        // Prefer adaptive HLS over MP4/DASH for smoother ExoPlayer playback.
         metaNode.get("hlsManifestUrl")?.takeUnless { it.isNull }?.asText()?.let {
-            emitOk(it, ExtractorLinkType.M3U8, episodeQuality)
+            emitOk(it, ExtractorLinkType.M3U8, episodeQuality ?: "1080p", "HLS Adaptive")
         }
         metaNode.get("ondemandHls")?.takeUnless { it.isNull }?.asText()?.let {
-            emitOk(it, ExtractorLinkType.M3U8, episodeQuality)
-        }
-        metaNode.get("ondemandDash")?.takeUnless { it.isNull }?.asText()?.let {
-            emitOk(it, ExtractorLinkType.DASH, episodeQuality)
+            emitOk(it, ExtractorLinkType.M3U8, episodeQuality ?: "1080p", "HLS Adaptive")
         }
 
         val qualityMap = mapOf(
@@ -583,8 +680,13 @@ class DonghuaRealm : MainAPI() {
             for (videoNode in videoNodes) {
                 val videoUrl = videoNode.get("url")?.takeUnless { it.isNull }?.asText() ?: continue
                 val qName = videoNode.get("name")?.takeUnless { it.isNull }?.asText()?.lowercase()
-                emitOk(videoUrl, ExtractorLinkType.VIDEO, qualityMap[qName] ?: qName)
+                val mapped = qualityMap[qName] ?: qName
+                emitOk(videoUrl, ExtractorLinkType.VIDEO, mapped, "MP4 ${mapped ?: ""}".trim())
             }
+        }
+
+        metaNode.get("ondemandDash")?.takeUnless { it.isNull }?.asText()?.let {
+            emitOk(it, ExtractorLinkType.DASH, episodeQuality, "DASH")
         }
         return added.isNotEmpty()
     }
@@ -602,10 +704,18 @@ class DonghuaRealm : MainAPI() {
             return false
         }
         val normalized = html.replace("\\/", "/").replace("\\u0026", "&").replace("&amp;", "&")
-        val matches = Regex(
+        val allMatches = Regex(
             """https?://[^\s"'<>\\]+?\.(?:m3u8|mpd|mp4|mkv)(?:\?[^\s"'<>\\]*)?""",
             RegexOption.IGNORE_CASE
         ).findAll(normalized).map { it.value.trimEnd(',', ';', ')', ']') }.distinct().toList()
+
+        // For Bunny Stream (mediadelivery.net) and similar embeds, prefer the adaptive HLS master
+        // playlist (playlist.m3u8) instead of emitting preview clips or single-quality files.
+        val masterPlaylists = allMatches.filter {
+            val p = it.substringBefore('?').lowercase()
+            p.endsWith("/playlist.m3u8") || p.endsWith("/master.m3u8")
+        }
+        val matches = if (masterPlaylists.isNotEmpty()) masterPlaylists else allMatches
 
         for (mediaUrl in matches) {
             val safeUrl = encodeUnsafeUrlChars(mediaUrl)
@@ -615,11 +725,19 @@ class DonghuaRealm : MainAPI() {
                 path.endsWith(".mpd") -> ExtractorLinkType.DASH
                 else -> ExtractorLinkType.VIDEO
             }
+            val suffix = when (type) {
+                ExtractorLinkType.M3U8 -> if (masterPlaylists.isNotEmpty()) "HLS Adaptive" else "HLS"
+                ExtractorLinkType.DASH -> "DASH"
+                else -> if (path.endsWith(".mkv")) "MKV" else "MP4"
+            }
             callback(
-                newExtractorLink(name, label, safeUrl, type) {
+                newExtractorLink(name, "$label ($suffix)", safeUrl, type) {
                     this.referer = linkReferer
-                    this.quality = parseQualityInt(qualityFromUrl(safeUrl) ?: qualityHint)
-                    this.headers = mapOf("User-Agent" to BROWSER_UA)
+                    this.quality = parseQualityInt(qualityFromUrl(safeUrl) ?: qualityHint ?: "1080p")
+                    this.headers = mapOf(
+                        "User-Agent" to BROWSER_UA,
+                        "Origin" to linkReferer.trimEnd('/'),
+                    )
                 }
             )
         }
